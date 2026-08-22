@@ -1,4 +1,6 @@
 {
  "Name" : "matTech-Dos",
- "version" : "1.0.0"
+ "version" : "1.0.0",
+ "repository"
+ : "https://github.com/mattekco/mattech-dos"
 }
