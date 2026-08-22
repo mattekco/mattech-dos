@@ -40,7 +40,7 @@ A VirtualBox-style DOS and Windows emulator frontend for Ubuntu, powered by QEMU
 
 ## Installation
 
-Download the `.deb` package from the [website](https://mattech-dos.netlify.app) or from the [releases page](https://github.com/matthewglandi-arch/mattech-dos/releases).
+Download the `.deb` package from the [website](https://mattech-dos.netlify.app) or from the [releases page](https://github.com/mattekco/mattech-dos/releases).
 
 ```bash
 sudo apt install ./mattech-dos_1.0.0_all.deb
@@ -77,7 +77,7 @@ mattech-dos
 ## Building from Source
 
 ```bash
-git clone https://github.com/matthewglandi-arch/mattech-dos.git
+git clone https://github.com/mattekco/mattech-dos.git
 cd mattech-dos
 dpkg-deb --build vboxlike mattech-dos_1.0.0_all.deb
 sudo dpkg -i mattech-dos_1.0.0_all.deb

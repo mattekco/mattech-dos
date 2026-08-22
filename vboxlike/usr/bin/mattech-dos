@@ -506,26 +506,41 @@ def get_qemu_args(machine):
     if machine["ram_mb"] >= 128:
         qemu_bin = shutil.which("qemu-system-x86_64") or QEMU_BIN
 
+    # Determine mouse type by OS family
+    # - DOS / Win 1.x-3.x: serial mouse (msmouse) on COM1
+    # - Win 95/98/2000/XP, FreeDOS: USB tablet (absolute, no capture needed)
+    # - NT 3.51 / NT 4.0: PS/2 mouse (i8042 built into -machine pc) — no extra args
+    serial_oses = {"msdos_500", "msdos_622", "pcdos_700",
+                   "win10", "win20", "win30", "win311"}
+
     args = [
         qemu_bin,
         "-name",    machine["name"],
         "-cpu",     cpu,
         "-m",       str(machine["ram_mb"]),
         "-machine", "pc",
-        # HDD as primary IDE master (ide bus 0, unit 0)
         "-drive",   f"file={hdd_path},format=qcow2,if=ide,index=0,media=disk",
-        # Display — grab mouse on hover so it works without clicking first
-        "-display", "gtk,window-close=off,grab-on-hover=on",
-        # Monitor socket
+        "-display", "gtk,window-close=off",
         "-monitor", f"unix:{monitor_sock},server,nowait",
-        "-vga", "cirrus",
-        # Serial mouse on COM1 — works with Windows 1.0/2.0/3.x
-        "-device", "isa-serial,chardev=mouse",
-        "-chardev", "msmouse,id=mouse",
-        # USB tablet — absolute mouse positioning, works Win95+ (UHCI built into -machine pc)
-        "-usb",
-        "-device", "usb-tablet",
+        "-vga",     "cirrus",
     ]
+
+    if dos_key in serial_oses:
+        # Serial mouse on COM1 for real-mode DOS and early Windows
+        args += ["-device", "isa-serial,chardev=mouse", "-chardev", "msmouse,id=mouse"]
+
+    # usb-tablet on all OSes: gives absolute mouse coords so host cursor never
+    # hits an invisible barrier. NT 4.0/3.51 ignore the USB device harmlessly.
+    args += ["-usb", "-device", "usb-tablet"]
+
+    # ── Sound ───────────────────────────────────────────────────────────────
+    # SB16 for DOS and Win 3.x/95/98 — well supported, wide driver availability
+    # AC97 for NT/2000/XP — modern enough for those OSes
+    modern_oses = {"winnt351", "winnt4", "win2000", "winxp"}
+    if dos_key in modern_oses:
+        args += ["-device", "AC97", "-audiodev", "pa,id=snd0"]
+    else:
+        args += ["-device", "sb16,audiodev=snd0", "-audiodev", "pa,id=snd0"]
 
     # ── CD-ROM as secondary IDE master (index=2 = ide bus 1, unit 0) ───────
     if boot_cdrom_path and os.path.exists(boot_cdrom_path):
@@ -1827,6 +1842,12 @@ class MainWindow(Gtk.Window):
         hdr_hdd_btn.set_tooltip_text("Boot directly from hard disk (skip floppy)")
         hdr_hdd_btn.connect("clicked", self._on_start_hdd)
         hdr.pack_end(hdr_hdd_btn, False, False, 4)
+
+        hdr_reset_btn = Gtk.Button(label="🔄  Factory Reset")
+        hdr_reset_btn.set_tooltip_text("Wipe hard disk and start fresh")
+        hdr_reset_btn.get_style_context().add_class("destructive-action")
+        hdr_reset_btn.connect("clicked", self._on_factory_reset)
+        hdr.pack_end(hdr_reset_btn, False, False, 4)
         self._detail_box.pack_start(hdr, False, False, 0)
         self._detail_box.pack_start(Gtk.Separator(), False, False, 0)
 
