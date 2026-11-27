@@ -18,6 +18,7 @@ A VirtualBox-style DOS and Windows emulator frontend for Ubuntu, powered by QEMU
 - **Save & resume state** — VM snapshots saved on shutdown, resumed on next start
 - **Auto-detected requirements** — correct CPU, RAM, disk size set per OS automatically
 - **Factory reset** — wipe a VM's hard disk and start fresh with one click
+- **Sound** — Sound Blaster 16 for DOS and Windows 9x, AC97 for NT/2000, Intel HD Audio for XP, routed through PipeWire or PulseAudio
 
 ## Supported Operating Systems
 

@@ -436,6 +436,44 @@ def new_machine(dos_key):
 # ─────────────────────────────────────────────────────────────────────────────
 QEMU_BIN = shutil.which("qemu-system-i386") or shutil.which("qemu-system-x86_64") or "qemu-system-i386"
 
+# Classic non-PnP SB16 settings QEMU emulates: port 220h, IRQ 5, DMA 1, HDMA 5.
+SB16_OSES = {
+    "msdos_500", "msdos_622", "pcdos_700",
+    "win10", "win20", "win30", "win311",
+    "win95", "win98", "freedos",
+}
+SB16_DISK = {
+    "label": "Sound Blaster 16 Install",
+    "file": "sb16_install.img",
+    "url": "https://archive.org/download/soundblaster16-floppies/soundblaster16-installation.img",
+}
+
+def machine_disks(dos_key):
+    """Install media plus a Sound Blaster driver floppy where the guest needs one."""
+    disks = list(DOS_DB[dos_key].get("disks", []))
+    if dos_key in SB16_OSES:
+        disks.append(SB16_DISK)
+    return disks
+
+def detect_audio_backend():
+    """Prefer PipeWire. Its Pulse shim rejects QEMU volume calls and stays silent."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    if os.path.exists(os.path.join(runtime, "pipewire-0")) or shutil.which("pw-cli"):
+        return "pipewire"
+    if os.path.exists(os.path.join(runtime, "pulse", "native")) or shutil.which("pactl"):
+        return "pa"
+    if os.path.isdir("/dev/snd"):
+        return "alsa"
+    return "sdl"
+
+def sound_setup(dos_key):
+    """Return (qemu card id, label shown in the UI)."""
+    if dos_key == "winxp":
+        return "hda", "Intel HD Audio"
+    if dos_key in {"winnt351", "winnt4", "win2000"}:
+        return "ac97", "AC97"
+    return "sb16", "Sound Blaster 16  (220h, IRQ 5, DMA 1/5)"
+
 def get_qemu_args(machine):
     """Build QEMU command-line args for a machine, return (args, hdd_path, monitor_sock)."""
     db       = DOS_DB[machine["dos_key"]]
@@ -443,7 +481,7 @@ def get_qemu_args(machine):
     dos_key  = machine["dos_key"]
 
     # ── Validate media files — delete partial ISOs only ────────────────────
-    for disk in db.get("disks", []):
+    for disk in machine_disks(dos_key):
         path = media_dir / disk["file"]
         min_mb = disk.get("min_size_mb", 0)
         ext = path.suffix.lower()
@@ -513,17 +551,30 @@ def get_qemu_args(machine):
     serial_oses = {"msdos_500", "msdos_622", "pcdos_700",
                    "win10", "win20", "win30", "win311"}
 
+    audio_backend = detect_audio_backend()
+    card_id, card_label = sound_setup(dos_key)
+    log(f"Audio: {card_label} via {audio_backend}")
+
     args = [
         qemu_bin,
         "-name",    machine["name"],
         "-cpu",     cpu,
         "-m",       str(machine["ram_mb"]),
-        "-machine", "pc",
+        # audiodev must exist before the machine or sound card references it
+        "-audiodev", f"{audio_backend},id=snd0",
+        "-machine", "pc,pcspk-audiodev=snd0",
         "-drive",   f"file={hdd_path},format=qcow2,if=ide,index=0,media=disk",
         "-display", "gtk,window-close=off",
         "-monitor", f"unix:{monitor_sock},server,nowait",
         "-vga",     "cirrus",
     ]
+    if card_id == "hda":
+        args += ["-device", "ich9-intel-hda",
+                 "-device", "hda-duplex,audiodev=snd0"]
+    elif card_id == "ac97":
+        args += ["-device", "AC97,audiodev=snd0"]
+    else:
+        args += ["-device", "sb16,audiodev=snd0"]
 
     if dos_key in serial_oses:
         # Serial mouse on COM1 for real-mode DOS and early Windows
@@ -532,17 +583,6 @@ def get_qemu_args(machine):
     # usb-tablet on all OSes: gives absolute mouse coords so host cursor never
     # hits an invisible barrier. NT 4.0/3.51 ignore the USB device harmlessly.
     args += ["-usb", "-device", "usb-tablet"]
-
-    # ── Sound ───────────────────────────────────────────────────────────────
-    modern_oses = {"winnt351", "winnt4", "win2000", "winxp"}
-    # Detect working audio backend
-    audio_backend = "pa"  # PulseAudio
-    if dos_key in modern_oses:
-        args += ["-device", "AC97,audiodev=snd0",
-                 "-audiodev", f"{audio_backend},id=snd0"]
-    else:
-        args += ["-device", "sb16,audiodev=snd0",
-                 "-audiodev", f"{audio_backend},id=snd0"]
 
     # ── CD-ROM as secondary IDE master (index=2 = ide bus 1, unit 0) ───────
     if boot_cdrom_path and os.path.exists(boot_cdrom_path):
@@ -1069,7 +1109,7 @@ class DownloadDialog(Gtk.Dialog):
 
     def _download_thread(self):
         db = DOS_DB[self._machine["dos_key"]]
-        disks = db.get("disks", [])
+        disks = machine_disks(self._machine["dos_key"])
         archive_id = db.get("archive_id", "")
         total = len(disks)
 
@@ -1893,11 +1933,13 @@ class MainWindow(Gtk.Window):
         hdd = machine.get("hdd_path", "")
         has_snap = _has_saved_state(hdd) if hdd and os.path.exists(hdd) else False
         row(g, 5, "Saved State",   "✓ Snapshot available — will resume" if has_snap else "None (fresh boot)")
+        _card_id, card_label = sound_setup(machine["dos_key"])
+        row(g, 6, "Sound", card_label)
 
         # Storage
         g2 = section("💾  Storage")
         media_dir = MEDIA_DIR / machine["id"]
-        for i, disk in enumerate(db.get("disks", [])):
+        for i, disk in enumerate(machine_disks(machine["dos_key"])):
             full = media_dir / disk["file"]
             status = "✓ Ready" if full.exists() else "✗ Not downloaded"
             row(g2, i, disk["label"], f"{disk['file']}  [{status}]")
