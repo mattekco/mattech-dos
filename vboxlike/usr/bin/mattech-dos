@@ -301,11 +301,11 @@ DOS_DB = {
         ],
         "disks": [
             {"label": "Install CD (SP3)", "file": "winxp.iso",
-             "url": "https://archive.org/download/XPPRO_SP3_ENU/en_windows_xp_professional_with_service_pack_3_x86_cd_vl_x14-73974.iso",
+             "url": "https://archive.org/download/WinXPProSP3x86/en_windows_xp_professional_with_service_pack_3_x86_cd_vl_x14-73974.iso",
              "min_size_mb": 400},
         ],
         "boot_cdrom": "winxp.iso",
-        "archive_id": "XPPRO_SP3_ENU",
+        "archive_id": "WinXPProSP3x86",
         "description": "Windows XP Professional SP3 (2001). Boots from CD.",
     },
     "win95": {
@@ -534,13 +534,15 @@ def get_qemu_args(machine):
     args += ["-usb", "-device", "usb-tablet"]
 
     # ── Sound ───────────────────────────────────────────────────────────────
-    # SB16 for DOS and Win 3.x/95/98 — well supported, wide driver availability
-    # AC97 for NT/2000/XP — modern enough for those OSes
     modern_oses = {"winnt351", "winnt4", "win2000", "winxp"}
+    # Detect working audio backend
+    audio_backend = "pa"  # PulseAudio
     if dos_key in modern_oses:
-        args += ["-device", "AC97", "-audiodev", "pa,id=snd0"]
+        args += ["-device", "AC97,audiodev=snd0",
+                 "-audiodev", f"{audio_backend},id=snd0"]
     else:
-        args += ["-device", "sb16,audiodev=snd0", "-audiodev", "pa,id=snd0"]
+        args += ["-device", "sb16,audiodev=snd0",
+                 "-audiodev", f"{audio_backend},id=snd0"]
 
     # ── CD-ROM as secondary IDE master (index=2 = ide bus 1, unit 0) ───────
     if boot_cdrom_path and os.path.exists(boot_cdrom_path):
