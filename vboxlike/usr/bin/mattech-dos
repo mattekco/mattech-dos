@@ -544,10 +544,10 @@ def get_qemu_args(machine):
     if machine["ram_mb"] >= 128:
         qemu_bin = shutil.which("qemu-system-x86_64") or QEMU_BIN
 
-    # Determine mouse type by OS family
-    # - DOS / Win 1.x-3.x: serial mouse (msmouse) on COM1
-    # - Win 95/98/2000/XP, FreeDOS: USB tablet (absolute, no capture needed)
-    # - NT 3.51 / NT 4.0: PS/2 mouse (i8042 built into -machine pc) — no extra args
+    # PS/2 mouse is built into -machine pc and works on Win95 through XP with
+    # no extra driver. DOS and Windows 1.x–3.x also get a serial mouse on COM1.
+    # Do not add usb-tablet: QEMU then sends every pointer event to the tablet,
+    # and guests without a USB HID driver (XP setup, 95, NT, DOS) never move.
     serial_oses = {"msdos_500", "msdos_622", "pcdos_700",
                    "win10", "win20", "win30", "win311"}
 
@@ -564,7 +564,9 @@ def get_qemu_args(machine):
         "-audiodev", f"{audio_backend},id=snd0",
         "-machine", "pc,pcspk-audiodev=snd0",
         "-drive",   f"file={hdd_path},format=qcow2,if=ide,index=0,media=disk",
-        "-display", "gtk,window-close=off",
+        # grab-on-hover captures the pointer so the PS/2 mouse actually moves.
+        # Ctrl+Alt releases it. On Wayland this only works via XWayland (see qemu_popen).
+        "-display", "gtk,window-close=off,grab-on-hover=on",
         "-monitor", f"unix:{monitor_sock},server,nowait",
         "-vga",     "cirrus",
     ]
@@ -579,10 +581,6 @@ def get_qemu_args(machine):
     if dos_key in serial_oses:
         # Serial mouse on COM1 for real-mode DOS and early Windows
         args += ["-device", "isa-serial,chardev=mouse", "-chardev", "msmouse,id=mouse"]
-
-    # usb-tablet on all OSes: gives absolute mouse coords so host cursor never
-    # hits an invisible barrier. NT 4.0/3.51 ignore the USB device harmlessly.
-    args += ["-usb", "-device", "usb-tablet"]
 
     # ── CD-ROM as secondary IDE master (index=2 = ide bus 1, unit 0) ───────
     if boot_cdrom_path and os.path.exists(boot_cdrom_path):
@@ -612,6 +610,14 @@ def get_qemu_args(machine):
         args += ["-boot", "order=c"]     # hdd only
 
     return args, hdd_path, monitor_sock
+
+
+def qemu_popen(args):
+    """Launch QEMU. Force XWayland so mouse grab works under GNOME Wayland."""
+    env = os.environ.copy()
+    if os.environ.get("WAYLAND_DISPLAY") and os.environ.get("DISPLAY"):
+        env["GDK_BACKEND"] = "x11"
+    return subprocess.Popen(args, env=env)
 
 
 def _has_saved_state(hdd_path):
@@ -2202,8 +2208,8 @@ class MainWindow(Gtk.Window):
             self._monitor_sock = monitor_sock
             save_machines(self._machines)
             log(f"Starting QEMU: {' '.join(args)}")
-            self._dosbox_proc = subprocess.Popen(args)
-            self._set_status(f"Started: {self._selected['name']}")
+            self._dosbox_proc = qemu_popen(args)
+            self._set_status(f"Started: {self._selected['name']}  —  mouse captured on hover, Ctrl+Alt releases")
             self._media_bar.show()
             self._rebuild_drive_buttons()
             if self._hdr_start_btn:
@@ -2247,8 +2253,8 @@ class MainWindow(Gtk.Window):
             self._monitor_sock = monitor_sock
             save_machines(self._machines)
             log(f"Boot HDD: {' '.join(args)}")
-            self._dosbox_proc = subprocess.Popen(args)
-            self._set_status(f"Booting from HDD: {self._selected['name']}")
+            self._dosbox_proc = qemu_popen(args)
+            self._set_status(f"Booting from HDD: {self._selected['name']}  —  mouse captured on hover, Ctrl+Alt releases")
             self._media_bar.show()
             self._rebuild_drive_buttons()
             if self._hdr_start_btn:
