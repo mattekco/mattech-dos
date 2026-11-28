@@ -1346,11 +1346,12 @@ class DiskSwapOverlay(Gtk.Window):
         super().__init__(title="💾 Disk Swap")
         self.set_transient_for(parent)
         self.set_keep_above(True)
-        self.set_resizable(False)
+        self.set_resizable(True)
         self.set_deletable(False)
         self.set_border_width(8)
+        screen = Gdk.Screen.get_default()
         self.set_default_size(320, -1)
-        self.move(Gdk.Screen.get_default().get_width() - 340, 40)
+        self.move(screen.get_width() - 340, 40)
 
         self._machine      = machine
         self._monitor_sock = monitor_sock
@@ -1366,6 +1367,17 @@ class DiskSwapOverlay(Gtk.Window):
         title.set_halign(Gtk.Align.START)
         vbox.pack_start(title, False, False, 0)
         vbox.pack_start(Gtk.Separator(), False, False, 2)
+
+        # Drive list scrolls instead of growing past the screen.
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_propagate_natural_width(True)
+        scrolled.set_propagate_natural_height(True)
+        scrolled.set_min_content_width(300)
+        scrolled.set_max_content_height(max(200, screen.get_height() - 180))
+        drives_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        scrolled.add(drives_box)
+        vbox.pack_start(scrolled, True, True, 0)
 
         self._drive_labels = {}
         drives = [d for d in self._db["drives"] if d["type"] != "hdd"]
@@ -1422,7 +1434,7 @@ class DiskSwapOverlay(Gtk.Window):
             btn_box.add(eject_btn)
 
             fbox.pack_start(btn_box, False, False, 0)
-            vbox.pack_start(frame, False, False, 0)
+            drives_box.pack_start(frame, False, False, 0)
 
         vbox.pack_start(Gtk.Separator(), False, False, 2)
         close_btn = Gtk.Button(label="✕  Close Panel")
