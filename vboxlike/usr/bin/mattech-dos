@@ -1598,6 +1598,7 @@ class MainWindow(Gtk.Window):
         self._machines   = load_machines()
         self._selected   = None
         self._dosbox_proc = None
+        self._running_id = None
         self._mounted    = {}
         self._state_lbl  = None
         self._overlay    = None
@@ -1796,6 +1797,7 @@ class MainWindow(Gtk.Window):
         status_r.set_property("size-points", 8)
         col.pack_start(status_r, False)
         col.add_attribute(status_r, "text", 2)
+        col.set_cell_data_func(status_r, self._status_cell)
         self._machine_tv.append_column(col)
 
         sw = Gtk.ScrolledWindow()
@@ -1874,7 +1876,8 @@ class MainWindow(Gtk.Window):
         name_lbl.set_markup(f'<span size="x-large" weight="bold">{machine["name"]}</span>')
         name_lbl.set_halign(Gtk.Align.START)
         hdr_text.pack_start(name_lbl, False, False, 0)
-        state_lbl = Gtk.Label(label="Powered Off", xalign=0)
+        running = getattr(self, "_running_id", None) == machine["id"]
+        state_lbl = Gtk.Label(label="Running" if running else "Powered Off", xalign=0)
         state_lbl.set_name("machine-state")
         self._state_lbl = state_lbl
         hdr_text.pack_start(state_lbl, False, False, 0)
@@ -1964,10 +1967,27 @@ class MainWindow(Gtk.Window):
         self._detail_stack.set_visible_child_name("detail")
 
     # ── Machine list helpers ──────────────────────────────────────────────────
+    def _status_cell(self, _col, cell, model, it, _data):
+        text = model.get_value(it, 2) or ""
+        cell.set_property("foreground", "#2e7d32" if text == "Running" else "#888888")
+
+    def _sync_power_labels(self, running):
+        """Update the sidebar badge and the detail-panel state."""
+        rid = self._running_id if running else None
+        for row in self._machine_store:
+            want = "Running" if row[0] == rid else "Powered Off"
+            if row[2] != want:
+                row[2] = want
+        if self._state_lbl and self._selected:
+            self._state_lbl.set_text(
+                "Running" if self._selected["id"] == rid else "Powered Off")
+
     def _refresh_machine_list(self):
         self._machine_store.clear()
+        rid = getattr(self, "_running_id", None)
         for m in self._machines:
-            self._machine_store.append([m["id"], m["name"], "Powered Off"])
+            status = "Running" if m["id"] == rid else "Powered Off"
+            self._machine_store.append([m["id"], m["name"], status])
         if not self._machines:
             self._detail_stack.set_visible_child_name("welcome")
 
@@ -2028,8 +2048,9 @@ class MainWindow(Gtk.Window):
         else:
             self._media_bar.hide()
 
-        if self._state_lbl:
-            self._state_lbl.set_text("Running" if running else "Powered Off")
+        if not running:
+            self._running_id = None
+        self._sync_power_labels(running)
         return True
 
     def _on_dosbox_stopped(self):
@@ -2209,6 +2230,8 @@ class MainWindow(Gtk.Window):
             save_machines(self._machines)
             log(f"Starting QEMU: {' '.join(args)}")
             self._dosbox_proc = qemu_popen(args)
+            self._running_id = self._selected["id"]
+            self._sync_power_labels(True)
             self._set_status(f"Started: {self._selected['name']}  —  mouse captured on hover, Ctrl+Alt releases")
             self._media_bar.show()
             self._rebuild_drive_buttons()
@@ -2254,6 +2277,8 @@ class MainWindow(Gtk.Window):
             save_machines(self._machines)
             log(f"Boot HDD: {' '.join(args)}")
             self._dosbox_proc = qemu_popen(args)
+            self._running_id = self._selected["id"]
+            self._sync_power_labels(True)
             self._set_status(f"Booting from HDD: {self._selected['name']}  —  mouse captured on hover, Ctrl+Alt releases")
             self._media_bar.show()
             self._rebuild_drive_buttons()
@@ -2339,8 +2364,10 @@ class MainWindow(Gtk.Window):
             except Exception:
                 self._dosbox_proc.kill()
         self._dosbox_proc = None
+        self._running_id = None
         self._monitor_sock = None
         self._mounted = {}
+        self._sync_power_labels(False)
         if self._overlay:
             self._overlay.destroy()
             self._overlay = None
