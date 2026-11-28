@@ -343,11 +343,11 @@ DOS_DB = {
         ],
         "disks": [
             {"label": "Install CD", "file": "win98se.iso",
-             "url": "https://archive.org/download/win98se_202001/WIN98_SE.ISO",
+             "url": "https://archive.org/download/windows-98-second-edition_20210315/Windows%2098%20Second%20Edition.iso",
              "min_size_mb": 400},
         ],
         "boot_cdrom": "win98se.iso",
-        "archive_id": "win98se_202001",
+        "archive_id": "windows-98-second-edition_20210315",
         "description": "Windows 98 Second Edition.",
     },
     "freedos": {
