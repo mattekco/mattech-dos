@@ -499,8 +499,10 @@ def host_has_internet():
 def ethernet_setup(dos_key):
     """NIC the guest already knows. Host Wi-Fi is hidden behind this cable."""
     # IRQ 10 stays clear of the serial mouse (IRQ 4) and Sound Blaster (IRQ 5).
+    # Windows 95's AMD PCnet driver crashes (winipcfg fatal exception) on
+    # QEMU's PCI PCnet. Its built-in NE2000 Compatible driver is stable.
     if dos_key in {"msdos_500", "msdos_622", "pcdos_700",
-                   "win10", "win20", "win30", "win311", "freedos"}:
+                   "win10", "win20", "win30", "win311", "freedos", "win95"}:
         return "ne2k_isa", "iobase=0x300,irq=10,netdev=net0"
     return "pcnet", "netdev=net0"
 
