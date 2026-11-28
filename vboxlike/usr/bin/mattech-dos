@@ -568,6 +568,14 @@ def get_qemu_args(machine):
         "pentium": "pentium",
     }
     cpu = cpu_map.get(db.get("cpu", "386"), "486")
+    # Windows 95 IOS.VXD overflows and stops with
+    # "While initializing device IOS: Windows protection error"
+    # when the CPU looks faster than about 350 MHz. QEMU otherwise
+    # runs at host speed. Cap the clock and the instruction rate.
+    icount = None
+    if dos_key == "win95":
+        cpu = "pentium,tsc-frequency=200000000"
+        icount = "shift=3,sleep=on"
 
     # Use x86_64 for high-RAM machines (NT4, 2000, XP)
     qemu_bin = QEMU_BIN
@@ -585,8 +593,11 @@ def get_qemu_args(machine):
     card_id, card_label = sound_setup(dos_key)
     log(f"Audio: {card_label} via {audio_backend}")
 
-    args = [
-        qemu_bin,
+    args = [qemu_bin]
+    if icount:
+        args += ["-icount", icount]
+        log("CPU: capped for Windows 95 (200 MHz) to avoid the IOS protection error")
+    args += [
         "-name",    machine["name"],
         "-cpu",     cpu,
         "-m",       str(machine["ram_mb"]),
