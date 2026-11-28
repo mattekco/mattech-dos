@@ -474,6 +474,16 @@ def sound_setup(dos_key):
         return "ac97", "AC97"
     return "sb16", "Sound Blaster 16  (220h, IRQ 5, DMA 1/5)"
 
+def guest_ping_ready():
+    """True when this user can send ICMP echo, which QEMU needs for guest ping."""
+    import socket
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP)
+        s.close()
+        return True
+    except OSError:
+        return False
+
 def host_has_internet():
     """True when this computer can actually reach the internet."""
     if shutil.which("nmcli"):
@@ -632,7 +642,10 @@ def get_qemu_args(machine):
     if host_has_internet():
         nic, nic_opts = ethernet_setup(dos_key)
         args += ["-netdev", "user,id=net0", "-device", f"{nic},{nic_opts}"]
-        log(f"Network: host online, guest Ethernet ({nic}) via NAT")
+        if guest_ping_ready():
+            log(f"Network: host online, guest Ethernet ({nic}) via NAT, ping enabled")
+        else:
+            log(f"Network: host online, guest Ethernet ({nic}) via NAT, ping blocked by kernel")
     else:
         log("Network: host offline, no Ethernet adapter")
 

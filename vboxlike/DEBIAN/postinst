@@ -1,6 +1,10 @@
 #!/bin/sh
 set -e
 chmod +x /usr/bin/mattech-dos
+# Guest ping/tracert need an ICMP echo socket. Apply now and keep it across reboots.
+if [ -f /etc/sysctl.d/99-mattech-dos.conf ]; then
+    sysctl -p /etc/sysctl.d/99-mattech-dos.conf >/dev/null 2>&1 || true
+fi
 update-desktop-database -q /usr/share/applications || true
 gtk-update-icon-cache -f -t /usr/share/icons/hicolor || true
 exit 0
