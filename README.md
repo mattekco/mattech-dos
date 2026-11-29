@@ -86,4 +86,4 @@ sudo dpkg -i mattech-dos_1.1.6_all.deb
 
 ## License
 
-MIT
+[MIT](LICENSE)
