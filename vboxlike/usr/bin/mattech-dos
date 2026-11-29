@@ -12,7 +12,7 @@ from pathlib import Path
 from datetime import datetime
 
 APP_NAME    = "mattech-dos"
-APP_VERSION = "1.1.5"
+APP_VERSION = "1.1.6"
 CONFIG_DIR  = Path.home() / ".config" / "mattech-dos"
 MACHINES_FILE = CONFIG_DIR / "machines.json"
 MEDIA_DIR   = CONFIG_DIR / "media"
@@ -749,15 +749,13 @@ def qemu_swap_cdrom(monitor_sock, image_path):
 
 
 def qemu_shutdown(monitor_sock):
-    """Save VM state then send ACPI shutdown."""
-    qemu_monitor_cmd(monitor_sock, "savevm mattech_autosave")
-    time.sleep(1)
-    qemu_monitor_cmd(monitor_sock, "system_powerdown")
+    """Ask an ACPI guest to power off. DOS and Windows 9x ignore this."""
+    qemu_monitor_cmd(monitor_sock, "system_powerdown", timeout=3)
 
 
 def qemu_stop(monitor_sock):
     """Force-quit QEMU."""
-    qemu_monitor_cmd(monitor_sock, "quit")
+    qemu_monitor_cmd(monitor_sock, "quit", timeout=2)
 
 
 def create_blank_floppy(path: str, size_bytes: int, vol_label: str = ""):
@@ -2062,10 +2060,7 @@ class MainWindow(Gtk.Window):
         if not session:
             return False
         proc = session.get("proc")
-        if proc is not None and proc.poll() is None:
-            return True
-        sock = session.get("monitor_sock")
-        return bool(sock and os.path.exists(sock))
+        return proc is not None and proc.poll() is None
 
     def _is_running(self, mid):
         return self._session_alive(self._sessions.get(mid))
@@ -2439,21 +2434,64 @@ class MainWindow(Gtk.Window):
             self._show_error(f"Failed to start QEMU:\n{ex}")
 
     def _on_shutdown(self, _btn=None):
-        """Send ACPI shutdown to the selected machine only."""
+        """Power off the selected machine. Do not wait for the guest."""
         if not self._selected or not self._is_running(self._selected["id"]):
             return
         mid = self._selected["id"]
         name = self._selected["name"]
-        sock = self._sessions[mid].get("monitor_sock")
+        dos_key = self._selected.get("dos_key", "")
+        self._set_status(f"Shutting down {name}…")
+        threading.Thread(
+            target=self._shutdown_worker,
+            args=(mid, name, dos_key), daemon=True).start()
+
+    def _shutdown_worker(self, mid, name, dos_key):
+        session = self._sessions.get(mid)
+        if not session:
+            return
+        proc = session.get("proc")
+        sock = session.get("monitor_sock")
+        # NT, 2000, and XP understand ACPI. Older guests ignore it and
+        # would sit there forever if we waited on system_powerdown.
+        if dos_key in {"winnt351", "winnt4", "win2000", "winxp"} and sock and os.path.exists(sock):
+            qemu_shutdown(sock)
+            for _ in range(6):
+                if proc is None or proc.poll() is not None:
+                    break
+                time.sleep(0.5)
+        self._kill_session_proc(session)
+        GLib.idle_add(self._finish_stop, mid, name)
+
+    def _kill_session_proc(self, session):
+        proc = session.get("proc")
+        sock = session.get("monitor_sock")
+        if proc and proc.poll() is None and sock and os.path.exists(sock):
+            qemu_stop(sock)
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+        if proc and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                proc.kill()
+                try:
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
         if sock and os.path.exists(sock):
-            def do_shutdown():
-                qemu_shutdown(sock)
-                time.sleep(6)
-                GLib.idle_add(self._stop_session, mid)
-            threading.Thread(target=do_shutdown, daemon=True).start()
-            self._set_status(f"Sending ACPI shutdown to {name}…")
-        else:
-            self._stop_session(mid)
+            try:
+                os.unlink(sock)
+            except Exception:
+                pass
+
+    def _finish_stop(self, mid, name):
+        self._drop_session(mid)
+        save_machines(self._machines)
+        self._set_status(f"Stopped {name}.")
+        return False
 
     def _show_overlay(self):
         if not self._selected:
@@ -2513,25 +2551,10 @@ class MainWindow(Gtk.Window):
         session = self._sessions.get(mid)
         name = next((m["name"] for m in self._machines if m["id"] == mid), "machine")
         if session:
-            sock = session.get("monitor_sock")
-            proc = session.get("proc")
-            if sock and os.path.exists(sock):
-                try:
-                    qemu_monitor_cmd(sock, "savevm mattech_autosave")
-                    time.sleep(1)
-                    qemu_stop(sock)
-                    time.sleep(0.5)
-                except Exception:
-                    pass
-            if proc and proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except Exception:
-                    proc.kill()
+            self._kill_session_proc(session)
             self._drop_session(mid)
         save_machines(self._machines)
-        self._set_status(f"Stopped {name} — state saved.")
+        self._set_status(f"Stopped {name}.")
 
     def _on_stop(self, _btn=None):
         if not self._selected:
