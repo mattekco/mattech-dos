@@ -1659,9 +1659,13 @@ class DiskSwapOverlay(Gtk.Window):
         # Get parent window and recreate overlay with updated machine data
         parent = self.get_transient_for()
         if parent and hasattr(parent, "_show_overlay"):
+            mid = self._machine["id"]
             self.destroy()
-            parent._overlay = None
-            parent._show_overlay()
+            session = getattr(parent, "_sessions", {}).get(mid)
+            if session is not None:
+                session["overlay"] = None
+            if hasattr(parent, "_show_overlay_for"):
+                parent._show_overlay_for(mid)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1676,6 +1680,9 @@ class MainWindow(Gtk.Window):
 
         self._machines   = load_machines()
         self._selected   = None
+        # One session per running machine. Toolbars follow the selection,
+        # not whichever VM happened to start last.
+        self._sessions   = {}
         self._dosbox_proc = None
         self._running_id = None
         self._mounted    = {}
@@ -1782,7 +1789,7 @@ class MainWindow(Gtk.Window):
         tbtn("New",      "document-new",    self._on_new_machine,    "Create a new DOS machine")
         tbtn("Settings", "preferences-system", self._on_machine_settings, "Machine settings")
         tb.insert(Gtk.SeparatorToolItem(), -1)
-        self._tb_start = tbtn("Start",  "media-playback-start", self._on_start, "Start DOSBox")
+        self._tb_start = tbtn("Start",  "media-playback-start", self._on_power_clicked, "Start or shut down the selected machine")
         self._tb_stop  = tbtn("Stop",   "media-playback-stop",  self._on_stop,  "Stop DOSBox")
         tb.insert(Gtk.SeparatorToolItem(), -1)
         tbtn("Download", "emblem-downloads", self._on_download_media, "Download install media")
@@ -1955,7 +1962,7 @@ class MainWindow(Gtk.Window):
         name_lbl.set_markup(f'<span size="x-large" weight="bold">{machine["name"]}</span>')
         name_lbl.set_halign(Gtk.Align.START)
         hdr_text.pack_start(name_lbl, False, False, 0)
-        running = getattr(self, "_running_id", None) == machine["id"]
+        running = self._is_running(machine["id"])
         state_lbl = Gtk.Label(label="Running" if running else "Powered Off", xalign=0)
         state_lbl.set_name("machine-state")
         self._state_lbl = state_lbl
@@ -1965,7 +1972,7 @@ class MainWindow(Gtk.Window):
         # Start/Stop buttons in header
         self._hdr_start_btn = Gtk.Button(label="▶  Start")
         self._hdr_start_btn.get_style_context().add_class("suggested-action")
-        self._hdr_start_btn.connect("clicked", self._on_start)
+        self._hdr_start_btn.connect("clicked", self._on_power_clicked)
         hdr.pack_end(self._hdr_start_btn, False, False, 0)
 
         hdr_hdd_btn = Gtk.Button(label="💽  Boot HDD")
@@ -2042,6 +2049,7 @@ class MainWindow(Gtk.Window):
 
         scroll.add(inner)
         self._detail_box.pack_start(scroll, True, True, 0)
+        self._apply_power_button()
         self._detail_box.show_all()
         self._detail_stack.set_visible_child_name("detail")
 
@@ -2050,22 +2058,107 @@ class MainWindow(Gtk.Window):
         text = model.get_value(it, 2) or ""
         cell.set_property("foreground", "#2e7d32" if text == "Running" else "#888888")
 
-    def _sync_power_labels(self, running):
-        """Update the sidebar badge and the detail-panel state."""
-        rid = self._running_id if running else None
+    def _session_alive(self, session):
+        if not session:
+            return False
+        proc = session.get("proc")
+        if proc is not None and proc.poll() is None:
+            return True
+        sock = session.get("monitor_sock")
+        return bool(sock and os.path.exists(sock))
+
+    def _is_running(self, mid):
+        return self._session_alive(self._sessions.get(mid))
+
+    def _running_ids(self):
+        return {mid for mid, s in self._sessions.items() if self._session_alive(s)}
+
+    def _sync_selected_aliases(self):
+        """Point the toolbar helpers at the machine that is selected."""
+        mid = self._selected["id"] if self._selected else None
+        session = self._sessions.get(mid) if mid else None
+        self._dosbox_proc = session.get("proc") if session else None
+        self._monitor_sock = session.get("monitor_sock") if session else None
+        self._mounted = session["mounted"] if session else {}
+        self._overlay = session.get("overlay") if session else None
+        self._running_id = mid if session and self._session_alive(session) else None
+
+    def _apply_power_button(self):
+        btn = getattr(self, "_hdr_start_btn", None)
+        if not btn:
+            return
+        running = bool(self._selected and self._is_running(self._selected["id"]))
+        ctx = btn.get_style_context()
+        if running:
+            btn.set_label("⏻  Shutdown")
+            ctx.remove_class("suggested-action")
+            ctx.add_class("destructive-action")
+        else:
+            btn.set_label("▶  Start")
+            ctx.remove_class("destructive-action")
+            ctx.add_class("suggested-action")
+        tb = getattr(self, "_tb_start", None)
+        if tb:
+            tb.set_label("Shutdown" if running else "Start")
+            tb.set_icon_name("system-shutdown" if running else "media-playback-start")
+
+    def _on_power_clicked(self, _btn=None):
+        if not self._selected:
+            return
+        if self._is_running(self._selected["id"]):
+            self._on_shutdown()
+        else:
+            self._on_start()
+
+    def _register_session(self, proc, monitor_sock):
+        mid = self._selected["id"]
+        self._sessions[mid] = {
+            "proc": proc,
+            "monitor_sock": monitor_sock,
+            "mounted": {},
+            "overlay": None,
+            "autosave": 0,
+            "stop_grace": 0,
+        }
+        self._sync_selected_aliases()
+        self._sync_power_labels()
+        self._media_bar.show()
+        self._rebuild_drive_buttons()
+
+    def _drop_session(self, mid):
+        session = self._sessions.pop(mid, None)
+        if not session:
+            return
+        overlay = session.get("overlay")
+        if overlay:
+            try:
+                overlay.destroy()
+            except Exception:
+                pass
+        selected = self._selected and self._selected["id"] == mid
+        if selected:
+            self._sync_selected_aliases()
+        self._sync_power_labels()
+        if selected:
+            self._build_machine_detail(self._selected)
+
+    def _sync_power_labels(self, running=None):
+        """Update every sidebar badge. `running` is ignored; all sessions count."""
+        live = self._running_ids()
         for row in self._machine_store:
-            want = "Running" if row[0] == rid else "Powered Off"
+            want = "Running" if row[0] in live else "Powered Off"
             if row[2] != want:
                 row[2] = want
         if self._state_lbl and self._selected:
             self._state_lbl.set_text(
-                "Running" if self._selected["id"] == rid else "Powered Off")
+                "Running" if self._selected["id"] in live else "Powered Off")
+        self._apply_power_button()
 
     def _refresh_machine_list(self):
         self._machine_store.clear()
-        rid = getattr(self, "_running_id", None)
+        live = self._running_ids()
         for m in self._machines:
-            status = "Running" if m["id"] == rid else "Powered Off"
+            status = "Running" if m["id"] in live else "Powered Off"
             self._machine_store.append([m["id"], m["name"], status])
         if not self._machines:
             self._detail_stack.set_visible_child_name("welcome")
@@ -2077,7 +2170,7 @@ class MainWindow(Gtk.Window):
         mid = model.get_value(it, 0)
         self._selected = next((m for m in self._machines if m["id"] == mid), None)
         if self._selected:
-            self._mounted = {}
+            self._sync_selected_aliases()
             self._rebuild_drive_buttons()
             self._build_machine_detail(self._selected)
 
@@ -2086,50 +2179,33 @@ class MainWindow(Gtk.Window):
         self._statusbar.push(self._status_ctx, msg)
 
     def _poll_dosbox(self):
-        running = False
-        if self._dosbox_proc is not None:
-            ret = self._dosbox_proc.poll()
-            if ret is None:
-                running = True
-                self._stop_grace = 0
-                # Periodic autosave every 5 minutes (150 x 2s ticks)
-                self._autosave_counter += 1
-                if self._autosave_counter >= 150:
-                    self._autosave_counter = 0
-                    sock = getattr(self, "_monitor_sock", None)
+        dead = []
+        for mid, session in list(self._sessions.items()):
+            if self._session_alive(session):
+                session["stop_grace"] = 0
+                session["autosave"] = session.get("autosave", 0) + 1
+                if session["autosave"] >= 150:
+                    session["autosave"] = 0
+                    sock = session.get("monitor_sock")
                     if sock and os.path.exists(sock):
                         threading.Thread(
-                            target=lambda: qemu_monitor_cmd(sock, "savevm mattech_autosave"),
+                            target=lambda sock=sock: qemu_monitor_cmd(
+                                sock, "savevm mattech_autosave"),
                             daemon=True).start()
             else:
-                # Process poll says stopped — but verify via monitor socket
-                # before declaring VM dead (disk swap can cause brief blips)
-                sock = getattr(self, "_monitor_sock", None)
-                if sock and os.path.exists(sock):
-                    # Socket still exists — QEMU is still running, ignore poll
-                    running = True
-                    self._stop_grace = 0
-                else:
-                    # No socket either — VM is genuinely stopped
-                    self._stop_grace += 1
-                    if self._stop_grace < 2:
-                        running = True  # one extra tick grace
-                    else:
-                        self._dosbox_proc = None
-                        self._monitor_sock = None
-                        self._mounted = {}
-                        self._stop_grace = 0
-                        GLib.idle_add(self._on_dosbox_stopped)
+                session["stop_grace"] = session.get("stop_grace", 0) + 1
+                if session["stop_grace"] >= 2:
+                    dead.append(mid)
+        for mid in dead:
+            name = next((m["name"] for m in self._machines if m["id"] == mid), mid)
+            self._drop_session(mid)
+            self._set_status(f"{name} stopped.")
 
-        # Show media bar whenever a machine is selected (not just when running)
         if self._selected:
             self._media_bar.show()
         else:
             self._media_bar.hide()
-
-        if not running:
-            self._running_id = None
-        self._sync_power_labels(running)
+        self._sync_power_labels()
         return True
 
     def _on_dosbox_stopped(self):
@@ -2141,9 +2217,8 @@ class MainWindow(Gtk.Window):
     def _on_factory_reset(self, _btn=None):
         if not self._selected:
             return
-        # Stop if running
-        if self._dosbox_proc and self._dosbox_proc.poll() is None:
-            self._show_error("Please stop the machine before resetting it.")
+        if self._is_running(self._selected["id"]):
+            self._show_error("Please stop this machine before resetting it.")
             return
 
         name = self._selected["name"]
@@ -2212,13 +2287,15 @@ class MainWindow(Gtk.Window):
         dlg.destroy()
 
     def _on_show_overlay(self, _btn=None):
-        if self._overlay:
-            self._overlay.show()
-            self._overlay.present()
-        elif self._dosbox_proc and self._dosbox_proc.poll() is None:
-            self._show_overlay()
-        else:
-            self._show_error("Start a machine first to use the Disk Swap panel.")
+        if not self._selected or not self._is_running(self._selected["id"]):
+            self._show_error("Start this machine first to use the Disk Swap panel.")
+            return
+        overlay = self._sessions[self._selected["id"]].get("overlay")
+        if overlay:
+            overlay.show()
+            overlay.present()
+            return
+        self._show_overlay_for(self._selected["id"])
 
     def _on_new_machine(self, _btn=None):
         dlg = NewMachineDialog(self)
@@ -2271,6 +2348,10 @@ class MainWindow(Gtk.Window):
         if not self._selected:
             self._show_error("Select a machine first.")
             return
+        if self._is_running(self._selected["id"]):
+            self._set_status(f"{self._selected['name']} is already running.")
+            self._show_overlay_for(self._selected["id"])
+            return
         if not shutil.which("qemu-system-i386") and not shutil.which("qemu-system-x86_64"):
             self._show_error("QEMU not found.\nInstall: sudo apt install qemu-system-x86")
             return
@@ -2305,23 +2386,13 @@ class MainWindow(Gtk.Window):
                 self._set_status(f"Starting: {self._selected['name']} (snapshot ignored — floppy present)…")
             else:
                 self._set_status(f"Starting: {self._selected['name']}…")
-            self._monitor_sock = monitor_sock
             save_machines(self._machines)
             log(f"Starting QEMU: {' '.join(args)}")
-            self._dosbox_proc = qemu_popen(args)
-            self._running_id = self._selected["id"]
-            self._sync_power_labels(True)
+            proc = qemu_popen(args)
+            self._register_session(proc, monitor_sock)
             net = "Ethernet connected" if "-netdev" in args else "no network (host offline)"
             self._set_status(f"Started: {self._selected['name']}  —  {net}  —  mouse captured on hover, Ctrl+Alt releases")
-            self._media_bar.show()
-            self._rebuild_drive_buttons()
-            if self._hdr_start_btn:
-                self._hdr_start_btn.set_label("⏻  Shutdown")
-                self._hdr_start_btn.get_style_context().remove_class("suggested-action")
-                self._hdr_start_btn.get_style_context().add_class("destructive-action")
-                self._hdr_start_btn.disconnect_by_func(self._on_start)
-                self._hdr_start_btn.connect("clicked", self._on_shutdown)
-            GLib.timeout_add(2000, self._show_overlay)
+            GLib.timeout_add(2000, lambda mid=self._selected["id"]: self._show_overlay_for(mid))
         except Exception as ex:
             self._show_error(f"Failed to start QEMU:\n{ex}")
 
@@ -2329,6 +2400,10 @@ class MainWindow(Gtk.Window):
         """Boot directly from the hard disk, ignoring floppy/CD boot order."""
         if not self._selected:
             self._show_error("Select a machine first.")
+            return
+        if self._is_running(self._selected["id"]):
+            self._set_status(f"{self._selected['name']} is already running.")
+            self._show_overlay_for(self._selected["id"])
             return
         if not shutil.which("qemu-system-i386") and not shutil.which("qemu-system-x86_64"):
             self._show_error("QEMU not found.\nInstall: sudo apt install qemu-system-x86")
@@ -2353,109 +2428,120 @@ class MainWindow(Gtk.Window):
             new_args += ["-boot", "order=c"]
             args = new_args
 
-            self._monitor_sock = monitor_sock
             save_machines(self._machines)
             log(f"Boot HDD: {' '.join(args)}")
-            self._dosbox_proc = qemu_popen(args)
-            self._running_id = self._selected["id"]
-            self._sync_power_labels(True)
+            proc = qemu_popen(args)
+            self._register_session(proc, monitor_sock)
             net = "Ethernet connected" if "-netdev" in args else "no network (host offline)"
             self._set_status(f"Booting from HDD: {self._selected['name']}  —  {net}  —  mouse captured on hover, Ctrl+Alt releases")
-            self._media_bar.show()
-            self._rebuild_drive_buttons()
-            if self._hdr_start_btn:
-                self._hdr_start_btn.set_label("⏻  Shutdown")
-                self._hdr_start_btn.get_style_context().remove_class("suggested-action")
-                self._hdr_start_btn.get_style_context().add_class("destructive-action")
-                self._hdr_start_btn.disconnect_by_func(self._on_start)
-                self._hdr_start_btn.connect("clicked", self._on_shutdown)
-            GLib.timeout_add(2000, self._show_overlay)
+            GLib.timeout_add(2000, lambda mid=self._selected["id"]: self._show_overlay_for(mid))
         except Exception as ex:
             self._show_error(f"Failed to start QEMU:\n{ex}")
 
     def _on_shutdown(self, _btn=None):
-        """Send ACPI shutdown via QEMU monitor."""
-        if not self._dosbox_proc or self._dosbox_proc.poll() is not None:
+        """Send ACPI shutdown to the selected machine only."""
+        if not self._selected or not self._is_running(self._selected["id"]):
             return
-        sock = getattr(self, "_monitor_sock", None)
+        mid = self._selected["id"]
+        name = self._selected["name"]
+        sock = self._sessions[mid].get("monitor_sock")
         if sock and os.path.exists(sock):
             def do_shutdown():
                 qemu_shutdown(sock)
                 time.sleep(6)
-                GLib.idle_add(self._save_and_stop)
+                GLib.idle_add(self._stop_session, mid)
             threading.Thread(target=do_shutdown, daemon=True).start()
-            self._set_status("Sending ACPI shutdown…")
+            self._set_status(f"Sending ACPI shutdown to {name}…")
         else:
-            self._save_and_stop()
+            self._stop_session(mid)
 
     def _show_overlay(self):
-        if not self._dosbox_proc or self._dosbox_proc.poll() is not None:
-            # Also check monitor socket
-            sock = getattr(self, "_monitor_sock", None)
-            if not sock or not os.path.exists(sock):
-                return False
-        if self._overlay:
+        if not self._selected:
+            return False
+        return self._show_overlay_for(self._selected["id"])
+
+    def _show_overlay_for(self, mid):
+        session = self._sessions.get(mid)
+        if not session or not self._session_alive(session):
+            return False
+        machine = next((m for m in self._machines if m["id"] == mid), None)
+        if not machine:
+            return False
+        old = session.get("overlay")
+        if old:
             try:
-                self._overlay.destroy()
+                old.destroy()
             except Exception:
                 pass
-        # Reload machine from disk to get latest extra_disks
         machines = load_machines()
-        fresh = next((m for m in machines if m["id"] == self._selected["id"]),
-                     self._selected)
-        self._selected.update(fresh)
-        self._overlay = DiskSwapOverlay(
-            self,
-            self._selected,
-            getattr(self, "_monitor_sock", None),
-            self._on_overlay_swap)
+        fresh = next((m for m in machines if m["id"] == mid), machine)
+        machine.update(fresh)
+        if self._selected and self._selected["id"] == mid:
+            self._selected.update(fresh)
+        overlay = DiskSwapOverlay(
+            self, machine, session.get("monitor_sock"),
+            lambda letter, path, mid=mid: self._on_session_swap(mid, letter, path))
+        session["overlay"] = overlay
+        if self._selected and self._selected["id"] == mid:
+            self._overlay = overlay
         return False
 
+    def _on_session_swap(self, mid, letter, path):
+        session = self._sessions.get(mid)
+        if session is not None:
+            if path:
+                session["mounted"][letter] = path
+            else:
+                session["mounted"].pop(letter, None)
+        if self._selected and self._selected["id"] == mid:
+            self._sync_selected_aliases()
+            if path:
+                self._set_status(f"Drive {letter}: → {os.path.basename(path)}")
+            else:
+                self._set_status(f"Drive {letter}: ejected")
+            self._build_machine_detail(self._selected)
+
     def _on_overlay_swap(self, letter, path):
-        self._mounted[letter] = path
-        # Update status bar
-        if path:
-            self._set_status(f"Drive {letter}: → {os.path.basename(path)}")
-        else:
-            self._set_status(f"Drive {letter}: ejected")
-        # Update the mounted display in detail panel without full rebuild
-        if self._state_lbl:
-            running = self._dosbox_proc and self._dosbox_proc.poll() is None
-            self._state_lbl.set_text("Running" if running else "Powered Off")
+        if self._selected:
+            self._on_session_swap(self._selected["id"], letter, path)
 
     def _save_and_stop(self):
         save_machines(self._machines)
         self._on_stop()
 
-    def _on_stop(self, _btn=None):
-        sock = getattr(self, "_monitor_sock", None)
-        if sock and os.path.exists(sock):
-            try:
-                # Save state before stopping
-                qemu_monitor_cmd(sock, "savevm mattech_autosave")
-                time.sleep(1)
-                qemu_stop(sock)
-                time.sleep(0.5)
-            except Exception:
-                pass
-        if self._dosbox_proc and self._dosbox_proc.poll() is None:
-            self._dosbox_proc.terminate()
-            try:
-                self._dosbox_proc.wait(timeout=5)
-            except Exception:
-                self._dosbox_proc.kill()
-        self._dosbox_proc = None
-        self._running_id = None
-        self._monitor_sock = None
-        self._mounted = {}
-        self._sync_power_labels(False)
-        if self._overlay:
-            self._overlay.destroy()
-            self._overlay = None
+    def _stop_session(self, mid):
+        session = self._sessions.get(mid)
+        name = next((m["name"] for m in self._machines if m["id"] == mid), "machine")
+        if session:
+            sock = session.get("monitor_sock")
+            proc = session.get("proc")
+            if sock and os.path.exists(sock):
+                try:
+                    qemu_monitor_cmd(sock, "savevm mattech_autosave")
+                    time.sleep(1)
+                    qemu_stop(sock)
+                    time.sleep(0.5)
+                except Exception:
+                    pass
+            if proc and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    proc.kill()
+            self._drop_session(mid)
         save_machines(self._machines)
-        self._set_status("QEMU stopped — state saved.")
-        if self._selected:
-            self._build_machine_detail(self._selected)
+        self._set_status(f"Stopped {name} — state saved.")
+
+    def _on_stop(self, _btn=None):
+        if not self._selected:
+            self._set_status("Select a machine first.")
+            return
+        if not self._is_running(self._selected["id"]):
+            self._set_status(f"{self._selected['name']} is not running.")
+            self._sync_power_labels()
+            return
+        self._stop_session(self._selected["id"])
 
     def _on_download_media(self, _btn=None):
         if not self._selected:
@@ -2502,20 +2588,19 @@ class MainWindow(Gtk.Window):
             self._show_error(f"File not found:\n{path}")
             return
 
-        self._mounted[letter] = path
+        session = self._sessions.get(self._selected["id"])
+        if session is not None:
+            session["mounted"][letter] = path
+            self._sync_selected_aliases()
+        else:
+            self._mounted[letter] = path
 
-        # Auto-type the imgmount command into the running DOSBox window
-        if self._dosbox_proc and self._dosbox_proc.poll() is None:
-            ext = Path(path).suffix.lower()
-            if ext == ".iso":
-                cmd = f'imgmount {letter.lower()} "{path}" -t iso -fs iso\n'
+        if session and self._session_alive(session):
+            if drive_type == "cdrom":
+                qemu_swap_cdrom(session["monitor_sock"], path)
             else:
-                cmd = f'imgmount {letter.lower()} "{path}" -t floppy\n'
+                qemu_swap_floppy(session["monitor_sock"], letter, path)
             self._set_status(f"Swapping Drive {letter}: → {os.path.basename(path)}…")
-            # Use xdotool to type into DOSBox window automatically
-            threading.Thread(
-                target=self._autotype_to_dosbox,
-                args=(cmd,), daemon=True).start()
         else:
             self._set_status(f"Drive {letter}: → {os.path.basename(path)}")
 
@@ -2523,10 +2608,22 @@ class MainWindow(Gtk.Window):
             self._build_machine_detail(self._selected)
 
     def _on_eject_all(self, _btn=None):
-        self._mounted = {}
-        self._set_status("All drives ejected.")
-        if self._selected:
-            self._build_machine_detail(self._selected)
+        if not self._selected:
+            return
+        session = self._sessions.get(self._selected["id"])
+        mounted = session["mounted"] if session else self._mounted
+        if session and self._session_alive(session):
+            db = DOS_DB[self._selected["dos_key"]]
+            kinds = {d["letter"]: d["type"] for d in db.get("drives", [])}
+            for letter in list(mounted):
+                if kinds.get(letter) == "cdrom":
+                    qemu_swap_cdrom(session["monitor_sock"], "")
+                else:
+                    qemu_swap_floppy(session["monitor_sock"], letter, "")
+        mounted.clear()
+        self._sync_selected_aliases()
+        self._set_status(f"Ejected disks from {self._selected['name']}.")
+        self._build_machine_detail(self._selected)
 
     def _on_insert_blank_floppy(self, _btn=None):
         if not self._selected:
@@ -2587,11 +2684,14 @@ class MainWindow(Gtk.Window):
             log(f"Creating blank floppy: {blank_path} ({size_bytes} bytes) label='{vol_label}'")
             create_blank_floppy(blank_path, size_bytes, vol_label)
             log(f"Blank floppy created OK, mounting as {letter}:")
-            self._mounted[letter] = blank_path
-            if self._dosbox_proc and self._dosbox_proc.poll() is None:
-                cmd = f'imgmount {letter.lower()} "{blank_path}" -t floppy\n'
-                threading.Thread(target=self._autotype_to_dosbox,
-                                 args=(cmd,), daemon=True).start()
+            session = self._sessions.get(self._selected["id"])
+            if session is not None:
+                session["mounted"][letter] = blank_path
+                self._sync_selected_aliases()
+                if self._session_alive(session):
+                    qemu_swap_floppy(session["monitor_sock"], letter, blank_path)
+            else:
+                self._mounted[letter] = blank_path
             if self._selected:
                 self._build_machine_detail(self._selected)
             self._set_status(f"Blank floppy '{vol_label or 'BLANK'}' inserted into Drive {letter}:")
@@ -2662,7 +2762,9 @@ class MainWindow(Gtk.Window):
     def _autotype_to_dosbox(self, cmd):
         """Find the DOSBox window by PID and type a command into it via xdotool."""
         try:
-            pid = self._dosbox_proc.pid
+            pid = self._dosbox_proc.pid if self._dosbox_proc else None
+            if not pid:
+                return
             # Find window ID for the DOSBox process
             result = subprocess.run(
                 ["xdotool", "search", "--pid", str(pid)],
@@ -2721,15 +2823,21 @@ class MainWindow(Gtk.Window):
 
     def _on_window_destroy(self, _win):
         save_machines(self._machines)
-        if self._overlay:
-            self._overlay.destroy()
-            self._overlay = None
-        if self._dosbox_proc and self._dosbox_proc.poll() is None:
-            self._dosbox_proc.terminate()
-            try:
-                self._dosbox_proc.wait(timeout=3)
-            except Exception:
-                self._dosbox_proc.kill()
+        for mid, session in list(self._sessions.items()):
+            overlay = session.get("overlay")
+            if overlay:
+                try:
+                    overlay.destroy()
+                except Exception:
+                    pass
+            proc = session.get("proc")
+            if proc and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except Exception:
+                    proc.kill()
+        self._sessions.clear()
         Gtk.main_quit()
 
     def _show_error(self, msg):
