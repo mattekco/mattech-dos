@@ -30,7 +30,9 @@ A VirtualBox-style DOS and Windows emulator frontend for Ubuntu, powered by QEMU
 | Windows 3.11 | 1993 | 💾 Floppy + DOS 6.22 |
 | Windows NT 3.51 | 1995 | 💿 CD-ROM |
 | Windows 95 OSR2 | 1995 | 💿 CD-ROM |
+| Windows 95 retail | 1995 | 💾 13 floppies |
 | Windows NT 4.0 | 1996 | 💿 CD-ROM |
+| Windows NT 4.0 setup | 1996 | 💾 3 boot floppies + CD |
 | Windows 98 SE | 1999 | 💿 CD-ROM |
 | Windows 2000 Pro | 2000 | 💿 CD-ROM |
 | Windows XP SP3 | 2001 | 💿 CD-ROM |
@@ -44,7 +46,7 @@ A VirtualBox-style DOS and Windows emulator frontend for Ubuntu, powered by QEMU
 Download the `.deb` package from the [website](https://mattech-dos.netlify.app) or from the [releases page](https://github.com/mattekco/mattech-dos/releases).
 
 ```bash
-sudo apt install ./mattech-dos_1.1.8_all.deb
+sudo apt install ./mattech-dos_1.1.9_all.deb
 ```
 
 ### Dependencies (auto-installed)
@@ -80,8 +82,8 @@ mattech-dos
 ```bash
 git clone https://github.com/mattekco/mattech-dos.git
 cd mattech-dos
-dpkg-deb --build vboxlike mattech-dos_1.1.8_all.deb
-sudo dpkg -i mattech-dos_1.1.8_all.deb
+dpkg-deb --build vboxlike mattech-dos_1.1.9_all.deb
+sudo dpkg -i mattech-dos_1.1.9_all.deb
 ```
 
 ## License
