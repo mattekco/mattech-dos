@@ -12,7 +12,7 @@ from pathlib import Path
 from datetime import datetime
 
 APP_NAME    = "mattech-dos"
-APP_VERSION = "1.1.6"
+APP_VERSION = "1.1.7"
 CONFIG_DIR  = Path.home() / ".config" / "mattech-dos"
 MACHINES_FILE = CONFIG_DIR / "machines.json"
 MEDIA_DIR   = CONFIG_DIR / "media"
@@ -1114,21 +1114,26 @@ class NewMachineDialog(Gtk.Dialog):
 # ─────────────────────────────────────────────────────────────────────────────
 # Download Progress Dialog
 # ─────────────────────────────────────────────────────────────────────────────
-class DownloadDialog(Gtk.Dialog):
-    def __init__(self, parent, machine):
-        super().__init__(title="Downloading Installation Media", transient_for=parent, flags=0)
-        self.set_default_size(480, 220)
-        self.set_resizable(False)
+class DownloadDialog(Gtk.Window):
+    """Standalone download window: movable, minimizable, and maximizable."""
+    def __init__(self, parent, machine, on_done=None):
+        super().__init__(title=f"Downloading — {machine['name']}")
+        self.set_default_size(560, 380)
+        self.set_resizable(True)
+        self.set_deletable(True)
+        self.set_skip_taskbar_hint(False)
+        self.set_type_hint(Gdk.WindowTypeHint.NORMAL)
+        self.set_position(Gtk.WindowPosition.CENTER)
         self._machine = machine
+        self._on_done = on_done
         self._cancelled = False
+        self._finished = False
         self._results = {}   # disk_file -> local_path or None
 
-        self.add_button("Cancel", Gtk.ResponseType.CANCEL)
-
-        box = self.get_content_area()
-        box.set_spacing(8)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         box.set_margin_top(16); box.set_margin_bottom(16)
         box.set_margin_start(16); box.set_margin_end(16)
+        self.add(box)
 
         self._title_lbl = Gtk.Label(xalign=0)
         self._title_lbl.set_markup(
@@ -1147,20 +1152,35 @@ class DownloadDialog(Gtk.Dialog):
         self._log.set_cursor_visible(False)
         self._log.set_wrap_mode(Gtk.WrapMode.WORD)
         sw = Gtk.ScrolledWindow()
-        sw.set_size_request(-1, 80)
+        sw.set_size_request(-1, 140)
+        sw.set_vexpand(True)
         sw.add(self._log)
         box.pack_start(sw, True, True, 0)
 
-        self.show_all()
-        self.connect("response", self._on_response)
+        self._close_btn = Gtk.Button(label="Cancel")
+        self._close_btn.set_halign(Gtk.Align.END)
+        self._close_btn.connect("clicked", self._on_close_clicked)
+        box.pack_start(self._close_btn, False, False, 0)
 
-        # Start download thread
+        self.connect("delete-event", self._on_delete)
+        self.show_all()
+        self.present()
+
         t = threading.Thread(target=self._download_thread, daemon=True)
         t.start()
 
-    def _on_response(self, _dlg, resp):
-        if resp == Gtk.ResponseType.CANCEL:
+    def _on_close_clicked(self, _btn):
+        if not self._finished:
             self._cancelled = True
+            self._close_btn.set_label("Cancelling…")
+            self._close_btn.set_sensitive(False)
+            return
+        self.destroy()
+
+    def _on_delete(self, *_args):
+        if not self._finished:
+            self._cancelled = True
+        return False
 
     def _log_msg(self, msg):
         def _do():
@@ -1274,11 +1294,15 @@ class DownloadDialog(Gtk.Dialog):
         log("=== Download thread done ===")
 
         def _finish():
+            self._finished = True
             self._progress.set_fraction(1.0)
-            self._progress.set_text("Done")
-            self._file_lbl.set_text(
-                f"Done. Log: {LOG_FILE}")
-            GLib.timeout_add(2000, lambda: self.response(Gtk.ResponseType.OK))
+            self._progress.set_text("Done" if not self._cancelled else "Cancelled")
+            self._file_lbl.set_text(f"Done. Log: {LOG_FILE}")
+            self._close_btn.set_label("Close")
+            self._close_btn.set_sensitive(True)
+            if self._on_done:
+                self._on_done(self._results)
+            return False
         GLib.idle_add(_finish)
 
 
@@ -2573,21 +2597,17 @@ class MainWindow(Gtk.Window):
         self._do_download(self._selected)
 
     def _do_download(self, machine):
-        dlg = DownloadDialog(self, machine)
-        dlg.run()
-        results = dlg._results
-        dlg.destroy()
-        # Update machine media paths
-        db = DOS_DB[machine["dos_key"]]
-        media_dir = MEDIA_DIR / machine["id"]
-        for disk in db.get("disks", []):
-            path = results.get(disk["file"])
-            if path:
-                machine.setdefault("media_files", {})[disk["file"]] = path
-        save_machines(self._machines)
-        if self._selected and self._selected["id"] == machine["id"]:
-            self._build_machine_detail(machine)
-        self._set_status("Download complete.")
+        def on_done(results):
+            db = DOS_DB[machine["dos_key"]]
+            for disk in db.get("disks", []):
+                path = results.get(disk["file"])
+                if path:
+                    machine.setdefault("media_files", {})[disk["file"]] = path
+            save_machines(self._machines)
+            if self._selected and self._selected["id"] == machine["id"]:
+                self._build_machine_detail(machine)
+            self._set_status("Download complete.")
+        DownloadDialog(self, machine, on_done)
 
     def _on_insert_drive(self, letter, drive_type=None):
         if not self._selected:
