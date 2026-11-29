@@ -12,7 +12,7 @@ from pathlib import Path
 from datetime import datetime
 
 APP_NAME    = "mattech-dos"
-APP_VERSION = "1.1.9"
+APP_VERSION = "1.1.10"
 CONFIG_DIR  = Path.home() / ".config" / "mattech-dos"
 MACHINES_FILE = CONFIG_DIR / "machines.json"
 MEDIA_DIR   = CONFIG_DIR / "media"
@@ -35,6 +35,31 @@ def _floppy_set(item, names, local_prefix):
             "label": f"Floppy {n}",
             "file": f"{local_prefix}_{n:02d}.img",
             "url": f"https://archive.org/download/{item}/{remote}",
+        })
+    return disks
+
+# English OEM set. Disk 1 is labeled DISK1. The loose archive.org images
+# labeled BOOT_DISK are not Setup Disk 1, so Setup refuses to read them.
+WIN95_OEM_7Z = (
+    "https://archive.org/download/"
+    "microsoft-windows-95-oem-3.5-floppy-disks-.ima-file-format/"
+    "Microsoft%20Windows%2095%20OEM%20%284.00.950%29%20%283.5%29.7z"
+)
+WIN95_OEM_DIR = "Microsoft Windows 95 OEM (4.00.950) (3.5)"
+
+def _win95_oem_floppies():
+    disks = [{
+        "label": "Boot Disk",
+        "file": "win95oem_boot.img",
+        "url": WIN95_OEM_7Z,
+        "archive_member": f"{WIN95_OEM_DIR}/Bootdisk.img",
+    }]
+    for n in range(1, 14):
+        disks.append({
+            "label": f"Setup Disk {n}",
+            "file": f"win95oem_{n:02d}.img",
+            "url": WIN95_OEM_7Z,
+            "archive_member": f"{WIN95_OEM_DIR}/Disk{n:02d}.img",
         })
     return disks
 
@@ -379,13 +404,10 @@ DOS_DB = {
             {"letter": "B", "type": "floppy", "label": "Floppy Drive B"},
             {"letter": "C", "type": "hdd",    "label": "Hard Disk"},
         ],
-        "disks": _floppy_set("windows-95-floppy", [
-            (1, "disk1.img"),
-            (2, "disk2.img"),
-        ] + [(n, f"Disk%20{n}.img") for n in range(3, 14)], "win95_floppy"),
-        "boot_disk": "win95_floppy_01.img",
-        "archive_id": "windows-95-floppy",
-        "description": "Windows 95 retail on 13 floppies. Boot Floppy 1, then swap disks when Setup asks.",
+        "disks": _win95_oem_floppies(),
+        "boot_disk": "win95oem_boot.img",
+        "archive_id": "microsoft-windows-95-oem-3.5-floppy-disks-.ima-file-format",
+        "description": "Windows 95 OEM on floppies. Boot from Boot Disk. When Setup asks for Disk 1, insert Setup Disk 1, not the Boot Disk.",
     },
     "win98": {
         "name": "Windows 98 SE",
@@ -796,20 +818,17 @@ def qemu_monitor_cmd(monitor_sock, cmd, timeout=2):
 
 def qemu_swap_floppy(monitor_sock, drive_letter, image_path):
     """Hot-swap a floppy image in QEMU via monitor."""
-    # QEMU names floppy drives as 'floppy0', 'floppy1'
-    # but the block device node is 'drive-floppy0' in newer QEMU
+    # Always eject first. Windows 95 Setup will not read a disk it thinks
+    # never left the drive, including when you put Setup Disk 1 back in.
     drive_id = "floppy0" if drive_letter.upper() == "A" else "floppy1"
+    qemu_monitor_cmd(monitor_sock, f"eject -f {drive_id}")
+    qemu_monitor_cmd(monitor_sock, f"eject -f drive-{drive_id}")
+    time.sleep(0.4)
     if image_path and os.path.exists(image_path):
-        # Try both naming conventions
-        r = qemu_monitor_cmd(monitor_sock, f"eject -f {drive_id}")
+        # raw makes QEMU re-read the image size (1.44 MB boot disk vs DMF).
+        r = qemu_monitor_cmd(monitor_sock, f'change {drive_id} "{image_path}" raw')
         if "unknown" in r.lower() or "error" in r.lower():
-            qemu_monitor_cmd(monitor_sock, f"eject -f drive-{drive_id}")
-        time.sleep(0.3)
-        r = qemu_monitor_cmd(monitor_sock, f"change {drive_id} \"{image_path}\"")
-        if "unknown" in r.lower() or "error" in r.lower():
-            qemu_monitor_cmd(monitor_sock, f"change drive-{drive_id} \"{image_path}\"")
-    else:
-        qemu_monitor_cmd(monitor_sock, f"eject -f {drive_id}")
+            qemu_monitor_cmd(monitor_sock, f'change drive-{drive_id} "{image_path}" raw')
 
 
 def qemu_swap_cdrom(monitor_sock, image_path):
@@ -1059,6 +1078,22 @@ def download_file(url, dest_path, progress_cb=None):
             dest_path.unlink()
         raise ex
 
+def extract_7z_member(archive_path, member, dest_path):
+    """Extract one file from a .7z archive into dest_path."""
+    dest_path = Path(dest_path)
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    if not shutil.which("7z"):
+        raise RuntimeError("7z is not installed. Install p7zip-full.")
+    subprocess.run(
+        ["7z", "e", "-y", f"-o{dest_path.parent}", str(archive_path), member],
+        check=True, capture_output=True, text=True,
+    )
+    extracted = dest_path.parent / Path(member).name
+    if extracted.resolve() != dest_path.resolve():
+        extracted.replace(dest_path)
+    if not dest_path.exists() or dest_path.stat().st_size < 1024:
+        raise RuntimeError(f"7z did not extract {member}")
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # New Machine Wizard
@@ -1279,6 +1314,7 @@ class DownloadDialog(Gtk.Window):
         total = len(disks)
 
         log(f"=== Download start: {self._machine['name']} ===")
+        archive_cache = {}
 
         # Fetch archive.org file listing
         archive_files = {}
@@ -1321,6 +1357,34 @@ class DownloadDialog(Gtk.Window):
                 log(f"OK: blank disk created at {dest}")
                 self._log_msg(f"✓ Created blank: {fname}")
                 self._results[fname] = str(dest)
+                self._set_progress((i + 1) / total, f"{i+1}/{total}")
+                continue
+
+            member = disk.get("archive_member")
+            if member:
+                url = disk.get("url", "")
+                try:
+                    archive_path = archive_cache.get(url)
+                    if not archive_path:
+                        archive_path = dest.parent / "win95oem.7z"
+                        if not archive_path.exists() or archive_path.stat().st_size < 1_000_000:
+                            self._set_file_label("Downloading Windows 95 floppy set…")
+                            self._log_msg("Downloading floppy archive…")
+                            def prog(frac, idx=i, tot=total):
+                                self._set_progress((idx + frac) / tot,
+                                                   f"archive {int(frac*100)}%")
+                            download_file(url, archive_path, prog)
+                        archive_cache[url] = archive_path
+                    self._set_file_label(f"Extracting: {disk['label']}")
+                    self._log_msg(f"Extracting {member}")
+                    extract_7z_member(archive_path, member, dest)
+                    log(f"OK: {fname} extracted ({dest.stat().st_size} bytes)")
+                    self._results[fname] = str(dest)
+                    self._log_msg(f"✓ Saved: {fname}")
+                except Exception as ex:
+                    log(f"FAILED {fname}: {ex}")
+                    self._log_msg(f"✗ Failed ({fname}): {ex}")
+                    self._results[fname] = None
                 self._set_progress((i + 1) / total, f"{i+1}/{total}")
                 continue
 
