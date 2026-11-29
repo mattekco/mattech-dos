@@ -12,7 +12,7 @@ from pathlib import Path
 from datetime import datetime
 
 APP_NAME    = "mattech-dos"
-APP_VERSION = "1.1.10"
+APP_VERSION = "1.1.11"
 CONFIG_DIR  = Path.home() / ".config" / "mattech-dos"
 MACHINES_FILE = CONFIG_DIR / "machines.json"
 MEDIA_DIR   = CONFIG_DIR / "media"
@@ -53,6 +53,7 @@ def _win95_oem_floppies():
         "file": "win95oem_boot.img",
         "url": WIN95_OEM_7Z,
         "archive_member": f"{WIN95_OEM_DIR}/Bootdisk.img",
+        "volume_label": "BOOT_DISK",
     }]
     for n in range(1, 14):
         disks.append({
@@ -60,6 +61,7 @@ def _win95_oem_floppies():
             "file": f"win95oem_{n:02d}.img",
             "url": WIN95_OEM_7Z,
             "archive_member": f"{WIN95_OEM_DIR}/Disk{n:02d}.img",
+            "volume_label": f"DISK{n}",
         })
     return disks
 
@@ -1337,8 +1339,21 @@ class DownloadDialog(Gtk.Window):
             if dest.exists() and dest.stat().st_size > 1024:
                 # Check minimum expected size if specified
                 min_size = disk.get("min_size_mb", 0) * 1024 * 1024
+                wrong_label = False
+                expect = disk.get("volume_label")
+                if expect:
+                    try:
+                        with open(dest, "rb") as fh:
+                            label = fh.read(512)[43:54].decode("ascii", "replace").strip()
+                        wrong_label = label != expect
+                    except Exception:
+                        wrong_label = True
                 if min_size and dest.stat().st_size < min_size:
                     log(f"File too small ({dest.stat().st_size} bytes, expected >{min_size}), re-downloading: {fname}")
+                    dest.unlink()
+                elif wrong_label:
+                    log(f"Wrong disk label on {fname}, expected {expect}, re-downloading")
+                    self._log_msg(f"Replacing {fname}: it is not {expect}")
                     dest.unlink()
                 else:
                     log(f"Already have: {fname}")
