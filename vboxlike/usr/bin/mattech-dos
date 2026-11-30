@@ -12,7 +12,7 @@ from pathlib import Path
 from datetime import datetime
 
 APP_NAME    = "mattech-dos"
-APP_VERSION = "1.1.14"
+APP_VERSION = "1.1.15"
 CONFIG_DIR  = Path.home() / ".config" / "mattech-dos"
 MACHINES_FILE = CONFIG_DIR / "machines.json"
 MEDIA_DIR   = CONFIG_DIR / "media"
@@ -265,7 +265,7 @@ DOS_DB = {
         ],
         "boot_cdrom": "winnt4.iso",
         "archive_id": "WindowsNTWorkstation4_201708",
-        "description": "Windows NT 4.0 Workstation (1996). Mouse is a Microsoft serial mouse on COM1. Click the window to capture it.",
+        "description": "Windows NT 4.0 Workstation (1996). Uses the PS/2 mouse.",
     },
     "win2000": {
         "name": "Windows 2000",
@@ -605,16 +605,13 @@ def get_qemu_args(machine):
     card_id, card_label = sound_setup(dos_key)
     log(f"Audio: {card_label} via {audio_backend}")
 
-    # NT 4's PS/2 driver loses byte sync and the pointer flies around the
-    # screen. vmport feeds it absolute coordinates, which makes that worse.
-    # grab-on-hover also warps the cursor on every enter. A Microsoft serial
-    # mouse on COM1 does not use that packet stream.
+    # vmport injects absolute mouse coordinates. NT's PS/2 driver treats
+    # those as relative moves and the pointer jumps. Leave the PS/2 mouse
+    # itself on, or NT has nothing to move.
     nt_mouse = dos_key in {"winnt351", "winnt4"}
     machine_opts = "pc,pcspk-audiodev=snd0"
-    display = "gtk,window-close=off,grab-on-hover=on"
     if nt_mouse:
         machine_opts = "pc,vmport=off,pcspk-audiodev=snd0"
-        display = "gtk,window-close=off,grab-on-hover=off"
 
     args = [qemu_bin]
     if icount:
@@ -630,7 +627,7 @@ def get_qemu_args(machine):
         "-drive",   f"file={hdd_path},format=qcow2,if=ide,index=0,media=disk",
         # grab-on-hover captures the pointer so the PS/2 mouse actually moves.
         # Ctrl+Alt releases it. On Wayland this only works via XWayland (see qemu_popen).
-        "-display", display,
+        "-display", "gtk,window-close=off,grab-on-hover=on",
         "-monitor", f"unix:{monitor_sock},server,nowait",
         "-vga",     "cirrus",
     ]
@@ -645,11 +642,8 @@ def get_qemu_args(machine):
     if dos_key in serial_oses:
         # Serial mouse on COM1 for real-mode DOS and early Windows
         args += ["-device", "isa-serial,chardev=mouse", "-chardev", "msmouse,id=mouse"]
-    elif nt_mouse:
-        # Replace COM1 with a Microsoft serial mouse. NT 4 will use it
-        # instead of the PS/2 port that loses packet sync.
-        args += ["-chardev", "msmouse,id=mouse", "-serial", "chardev:mouse"]
-        log("Mouse: Microsoft serial mouse on COM1 for Windows NT")
+    if nt_mouse:
+        log("Mouse: PS/2 mouse, VMware mouse port off")
 
     # Host Wi-Fi or Ethernet is NATed to a wired card. Old guests have no
     # Wi-Fi driver, so they just see a plugged-in LAN cable and get DHCP.
@@ -2535,8 +2529,7 @@ class MainWindow(Gtk.Window):
             proc = qemu_popen(args)
             self._register_session(proc, monitor_sock)
             net = "Ethernet connected" if "-netdev" in args else "no network (host offline)"
-            grab = "click the window to capture the mouse" if self._selected.get("dos_key") in {"winnt351", "winnt4"} else "mouse captured on hover"
-            self._set_status(f"Started: {self._selected['name']}  —  {net}  —  {grab}, Ctrl+Alt releases")
+            self._set_status(f"Started: {self._selected['name']}  —  {net}  —  mouse captured on hover, Ctrl+Alt releases")
             GLib.timeout_add(2000, lambda mid=self._selected["id"]: self._show_overlay_for(mid))
         except Exception as ex:
             self._show_error(f"Failed to start QEMU:\n{ex}")
@@ -2578,8 +2571,7 @@ class MainWindow(Gtk.Window):
             proc = qemu_popen(args)
             self._register_session(proc, monitor_sock)
             net = "Ethernet connected" if "-netdev" in args else "no network (host offline)"
-            grab = "click the window to capture the mouse" if self._selected.get("dos_key") in {"winnt351", "winnt4"} else "mouse captured on hover"
-            self._set_status(f"Booting from HDD: {self._selected['name']}  —  {net}  —  {grab}, Ctrl+Alt releases")
+            self._set_status(f"Booting from HDD: {self._selected['name']}  —  {net}  —  mouse captured on hover, Ctrl+Alt releases")
             GLib.timeout_add(2000, lambda mid=self._selected["id"]: self._show_overlay_for(mid))
         except Exception as ex:
             self._show_error(f"Failed to start QEMU:\n{ex}")
