@@ -12,7 +12,7 @@ from pathlib import Path
 from datetime import datetime
 
 APP_NAME    = "mattech-dos"
-APP_VERSION = "1.1.12"
+APP_VERSION = "1.1.13"
 CONFIG_DIR  = Path.home() / ".config" / "mattech-dos"
 MACHINES_FILE = CONFIG_DIR / "machines.json"
 MEDIA_DIR   = CONFIG_DIR / "media"
@@ -1647,6 +1647,7 @@ class DiskSwapOverlay(Gtk.Window):
             btn_box.set_max_children_per_line(2)
             btn_box.set_selection_mode(Gtk.SelectionMode.NONE)
 
+            extra_files = {d.get("file") for d in self._machine.get("extra_disks", [])}
             for disk in self._db.get("disks", []) + self._machine.get("extra_disks", []):
                 ext = Path(disk["file"]).suffix.lower()
                 if dtype == "cdrom" and ext not in (".iso", ".bin", ".cue"):
@@ -1658,7 +1659,16 @@ class DiskSwapOverlay(Gtk.Window):
                 btn.set_tooltip_text(disk["file"])
                 btn.set_sensitive(full.exists())
                 btn.connect("clicked", self._on_disk_btn, letter, dtype, str(full))
-                btn_box.add(btn)
+                if disk.get("file") in extra_files:
+                    row = Gtk.Box(spacing=2)
+                    row.pack_start(btn, True, True, 0)
+                    del_btn = Gtk.Button(label="✕")
+                    del_btn.set_tooltip_text(f"Delete {disk['label']}")
+                    del_btn.connect("clicked", self._on_delete_extra, disk, letter, dtype)
+                    row.pack_start(del_btn, False, False, 0)
+                    btn_box.add(row)
+                else:
+                    btn_box.add(btn)
 
             browse_btn = Gtk.Button(label="📂 Browse…")
             browse_btn.connect("clicked", self._on_browse, letter, dtype)
@@ -1815,6 +1825,47 @@ class DiskSwapOverlay(Gtk.Window):
 
     def _on_eject(self, _btn, letter):
         self._swap(letter, "floppy", "")
+
+    def _on_delete_extra(self, _btn, disk, letter, dtype):
+        """Remove a floppy or CD the user added. Install disks stay."""
+        dlg = Gtk.MessageDialog(
+            parent=self, flags=0,
+            message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.NONE,
+            text=f"Delete '{disk.get('label', disk['file'])}'?")
+        dlg.format_secondary_text("This removes it from the disk list and deletes the file.")
+        dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        delete_btn = dlg.add_button("Delete", Gtk.ResponseType.OK)
+        delete_btn.get_style_context().add_class("destructive-action")
+        resp = dlg.run()
+        dlg.destroy()
+        if resp != Gtk.ResponseType.OK:
+            return
+        fname = disk["file"]
+        path = self._media_dir / fname
+        shown = self._drive_labels.get(letter)
+        if shown and shown.get_text() == path.name:
+            self._swap(letter, dtype, "")
+        machines = load_machines()
+        for m in machines:
+            if m["id"] == self._machine["id"]:
+                m["extra_disks"] = [d for d in m.get("extra_disks", [])
+                                     if d.get("file") != fname]
+                break
+        save_machines(machines)
+        self._machine["extra_disks"] = [d for d in self._machine.get("extra_disks", [])
+                                        if d.get("file") != fname]
+        parent = self.get_transient_for()
+        if parent:
+            for m in parent._machines:
+                if m["id"] == self._machine["id"]:
+                    m["extra_disks"] = list(self._machine["extra_disks"])
+        if path.exists() and path.parent == self._media_dir:
+            try:
+                path.unlink()
+            except Exception as ex:
+                log(f"Could not delete {path}: {ex}")
+        self._refresh_disk_buttons()
 
     def _save_extra_disk(self, fname, label):
         """Persist a newly created disk to the machine's saved disk list."""
