@@ -12,7 +12,7 @@ from pathlib import Path
 from datetime import datetime
 
 APP_NAME    = "mattech-dos"
-APP_VERSION = "1.1.13"
+APP_VERSION = "1.1.14"
 CONFIG_DIR  = Path.home() / ".config" / "mattech-dos"
 MACHINES_FILE = CONFIG_DIR / "machines.json"
 MEDIA_DIR   = CONFIG_DIR / "media"
@@ -27,44 +27,6 @@ def log(msg):
         f.write(line + "\n")
 
 # ─────────────────────────────────────────────────────────────────────────────
-def _floppy_set(item, names, local_prefix):
-    """Build download entries for a numbered floppy set on archive.org."""
-    disks = []
-    for n, remote in names:
-        disks.append({
-            "label": f"Floppy {n}",
-            "file": f"{local_prefix}_{n:02d}.img",
-            "url": f"https://archive.org/download/{item}/{remote}",
-        })
-    return disks
-
-# English OEM set. Disk 1 is labeled DISK1. The loose archive.org images
-# labeled BOOT_DISK are not Setup Disk 1, so Setup refuses to read them.
-WIN95_OEM_7Z = (
-    "https://archive.org/download/"
-    "microsoft-windows-95-oem-3.5-floppy-disks-.ima-file-format/"
-    "Microsoft%20Windows%2095%20OEM%20%284.00.950%29%20%283.5%29.7z"
-)
-WIN95_OEM_DIR = "Microsoft Windows 95 OEM (4.00.950) (3.5)"
-
-def _win95_oem_floppies():
-    disks = [{
-        "label": "Boot Disk",
-        "file": "win95oem_boot.img",
-        "url": WIN95_OEM_7Z,
-        "archive_member": f"{WIN95_OEM_DIR}/Bootdisk.img",
-        "volume_label": "BOOT_DISK",
-    }]
-    for n in range(1, 14):
-        disks.append({
-            "label": f"Setup Disk {n}",
-            "file": f"win95oem_{n:02d}.img",
-            "url": WIN95_OEM_7Z,
-            "archive_member": f"{WIN95_OEM_DIR}/Disk{n:02d}.img",
-            "volume_label": f"DISK{n}",
-        })
-    return disks
-
 # DOS VERSION DATABASE
 # Each entry: display name, cycles, ram_mb, disk_mb, media_type, drives, sources
 # media_type: "floppy" | "cdrom" | "both"
@@ -305,33 +267,6 @@ DOS_DB = {
         "archive_id": "WindowsNTWorkstation4_201708",
         "description": "Windows NT 4.0 Workstation (1996). Mouse is a Microsoft serial mouse on COM1. Click the window to capture it.",
     },
-    "winnt4_floppy": {
-        "name": "Windows NT 4.0 (Floppies)",
-        "cycles": 50000,
-        "ram_mb": 64,
-        "disk_mb": 500,
-        "media_type": "both",
-        "cpu": "pentium",
-        "drives": [
-            {"letter": "A", "type": "floppy", "label": "Floppy Drive A"},
-            {"letter": "B", "type": "floppy", "label": "Floppy Drive B"},
-            {"letter": "C", "type": "hdd",    "label": "Hard Disk"},
-            {"letter": "D", "type": "cdrom",  "label": "CD-ROM"},
-        ],
-        "disks": _floppy_set("nt4_en_kryoflux", [
-            (1, "nt4_en_disk1.img"),
-            (2, "nt4_en_disk2.img"),
-            (3, "nt4_en_disk3.img"),
-        ], "winnt4_floppy") + [
-            {"label": "Install CD", "file": "winnt4.iso",
-             "url": "https://archive.org/download/WindowsNTWorkstation4_201708/Windows%20NT%204.iso",
-             "min_size_mb": 400},
-        ],
-        "boot_disk": "winnt4_floppy_01.img",
-        "boot_cdrom": "winnt4.iso",
-        "archive_id": "nt4_en_kryoflux",
-        "description": "Windows NT 4.0 setup boot floppies plus the install CD. Boot Floppy 1, swap to 2 and 3, then use the CD.",
-    },
     "win2000": {
         "name": "Windows 2000",
         "cycles": 100000,
@@ -393,23 +328,6 @@ DOS_DB = {
         "boot_cdrom": "win95.iso",
         "archive_id": "win-95-osr-2",
         "description": "Windows 95 OSR2. Boots from CD-ROM.",
-    },
-    "win95_floppy": {
-        "name": "Windows 95 (Floppies)",
-        "cycles": 50000,
-        "ram_mb": 64,
-        "disk_mb": 500,
-        "media_type": "floppy",
-        "cpu": "pentium",
-        "drives": [
-            {"letter": "A", "type": "floppy", "label": "Floppy Drive A"},
-            {"letter": "B", "type": "floppy", "label": "Floppy Drive B"},
-            {"letter": "C", "type": "hdd",    "label": "Hard Disk"},
-        ],
-        "disks": _win95_oem_floppies(),
-        "boot_disk": "win95oem_boot.img",
-        "archive_id": "microsoft-windows-95-oem-3.5-floppy-disks-.ima-file-format",
-        "description": "Windows 95 OEM on floppies. Boot from Boot Disk. When Setup asks for Disk 1, insert Setup Disk 1, not the Boot Disk.",
     },
     "win98": {
         "name": "Windows 98 SE",
@@ -522,7 +440,7 @@ QEMU_BIN = shutil.which("qemu-system-i386") or shutil.which("qemu-system-x86_64"
 SB16_OSES = {
     "msdos_500", "msdos_622", "pcdos_700",
     "win10", "win20", "win30", "win311",
-    "win95", "win95_floppy", "win98", "freedos",
+    "win95", "win98", "freedos",
 }
 SB16_DISK = {
     "label": "Sound Blaster 16 Install",
@@ -552,7 +470,7 @@ def sound_setup(dos_key):
     """Return (qemu card id, label shown in the UI)."""
     if dos_key == "winxp":
         return "hda", "Intel HD Audio"
-    if dos_key in {"winnt351", "winnt4", "winnt4_floppy", "win2000"}:
+    if dos_key in {"winnt351", "winnt4", "win2000"}:
         return "ac97", "AC97"
     return "sb16", "Sound Blaster 16  (220h, IRQ 5, DMA 1/5)"
 
@@ -594,7 +512,7 @@ def ethernet_setup(dos_key):
     # Windows 95's AMD PCnet driver crashes (winipcfg fatal exception) on
     # QEMU's PCI PCnet. Its built-in NE2000 Compatible driver is stable.
     if dos_key in {"msdos_500", "msdos_622", "pcdos_700",
-                   "win10", "win20", "win30", "win311", "freedos", "win95", "win95_floppy"}:
+                   "win10", "win20", "win30", "win311", "freedos", "win95"}:
         return "ne2k_isa", "iobase=0x300,irq=10,netdev=net0"
     return "pcnet", "netdev=net0"
 
@@ -667,7 +585,7 @@ def get_qemu_args(machine):
     # when the CPU looks faster than about 350 MHz. QEMU otherwise
     # runs at host speed. Cap the clock and the instruction rate.
     icount = None
-    if dos_key in {"win95", "win95_floppy"}:
+    if dos_key in {"win95"}:
         cpu = "pentium,tsc-frequency=200000000"
         icount = "shift=3,sleep=on"
 
@@ -691,7 +609,7 @@ def get_qemu_args(machine):
     # screen. vmport feeds it absolute coordinates, which makes that worse.
     # grab-on-hover also warps the cursor on every enter. A Microsoft serial
     # mouse on COM1 does not use that packet stream.
-    nt_mouse = dos_key in {"winnt351", "winnt4", "winnt4_floppy"}
+    nt_mouse = dos_key in {"winnt351", "winnt4"}
     machine_opts = "pc,pcspk-audiodev=snd0"
     display = "gtk,window-close=off,grab-on-hover=on"
     if nt_mouse:
@@ -2617,7 +2535,7 @@ class MainWindow(Gtk.Window):
             proc = qemu_popen(args)
             self._register_session(proc, monitor_sock)
             net = "Ethernet connected" if "-netdev" in args else "no network (host offline)"
-            grab = "click the window to capture the mouse" if self._selected.get("dos_key") in {"winnt351", "winnt4", "winnt4_floppy"} else "mouse captured on hover"
+            grab = "click the window to capture the mouse" if self._selected.get("dos_key") in {"winnt351", "winnt4"} else "mouse captured on hover"
             self._set_status(f"Started: {self._selected['name']}  —  {net}  —  {grab}, Ctrl+Alt releases")
             GLib.timeout_add(2000, lambda mid=self._selected["id"]: self._show_overlay_for(mid))
         except Exception as ex:
@@ -2660,7 +2578,7 @@ class MainWindow(Gtk.Window):
             proc = qemu_popen(args)
             self._register_session(proc, monitor_sock)
             net = "Ethernet connected" if "-netdev" in args else "no network (host offline)"
-            grab = "click the window to capture the mouse" if self._selected.get("dos_key") in {"winnt351", "winnt4", "winnt4_floppy"} else "mouse captured on hover"
+            grab = "click the window to capture the mouse" if self._selected.get("dos_key") in {"winnt351", "winnt4"} else "mouse captured on hover"
             self._set_status(f"Booting from HDD: {self._selected['name']}  —  {net}  —  {grab}, Ctrl+Alt releases")
             GLib.timeout_add(2000, lambda mid=self._selected["id"]: self._show_overlay_for(mid))
         except Exception as ex:
@@ -2686,7 +2604,7 @@ class MainWindow(Gtk.Window):
         sock = session.get("monitor_sock")
         # NT, 2000, and XP understand ACPI. Older guests ignore it and
         # would sit there forever if we waited on system_powerdown.
-        if dos_key in {"winnt351", "winnt4", "winnt4_floppy", "win2000", "winxp"} and sock and os.path.exists(sock):
+        if dos_key in {"winnt351", "winnt4", "win2000", "winxp"} and sock and os.path.exists(sock):
             qemu_shutdown(sock)
             for _ in range(6):
                 if proc is None or proc.poll() is not None:
