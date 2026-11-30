@@ -12,7 +12,7 @@ from pathlib import Path
 from datetime import datetime
 
 APP_NAME    = "mattech-dos"
-APP_VERSION = "1.1.11"
+APP_VERSION = "1.1.12"
 CONFIG_DIR  = Path.home() / ".config" / "mattech-dos"
 MACHINES_FILE = CONFIG_DIR / "machines.json"
 MEDIA_DIR   = CONFIG_DIR / "media"
@@ -825,7 +825,10 @@ def qemu_swap_floppy(monitor_sock, drive_letter, image_path):
     drive_id = "floppy0" if drive_letter.upper() == "A" else "floppy1"
     qemu_monitor_cmd(monitor_sock, f"eject -f {drive_id}")
     qemu_monitor_cmd(monitor_sock, f"eject -f drive-{drive_id}")
-    time.sleep(0.4)
+    # Leave the drive empty long enough for Setup to notice. If the new
+    # disk is inserted too soon, Windows still reads the old 1.44 MB
+    # geometry and reports a corrupt cabinet on the 1.68 MB disks.
+    time.sleep(2.0)
     if image_path and os.path.exists(image_path):
         # raw makes QEMU re-read the image size (1.44 MB boot disk vs DMF).
         r = qemu_monitor_cmd(monitor_sock, f'change {drive_id} "{image_path}" raw')
@@ -2713,7 +2716,7 @@ class MainWindow(Gtk.Window):
         if self._selected and self._selected["id"] == mid:
             self._sync_selected_aliases()
             if path:
-                self._set_status(f"Drive {letter}: → {os.path.basename(path)}")
+                self._set_status(f"Drive {letter}: {os.path.basename(path)} is ready. Click OK in Setup.")
             else:
                 self._set_status(f"Drive {letter}: ejected")
             self._build_machine_detail(self._selected)
