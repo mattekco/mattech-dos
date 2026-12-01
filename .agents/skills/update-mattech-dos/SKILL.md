@@ -17,8 +17,8 @@ bash build_mattech.sh
 
 That writes both of these from `vboxlike/`:
 
-- `mattech-dos_1.1.16_all.deb`
-- `website/mattech-dos_1.1.16_all.deb`
+- `mattech-dos_1.1.17_all.deb`
+- `website/mattech-dos_1.1.17_all.deb`
 
 `.deb` files are gitignored. Do not commit them. Confirm the two files have the same checksum before pushing.
 

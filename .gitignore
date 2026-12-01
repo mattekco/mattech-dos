@@ -13,6 +13,7 @@
 
 # ── QEMU runtime files ────────────────────────────────────────────────────────
 *.sock
+vboxlike/usr/lib/mattech-dos/qemu-system-i386
 *.conf
 !vboxlike/etc/sysctl.d/99-mattech-dos.conf
 

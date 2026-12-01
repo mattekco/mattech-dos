@@ -1,0 +1,8 @@
+qemu-system-i386 in /usr/lib/mattech-dos is the Ubuntu qemu-system-x86
+binary with two bytes changed so the PS/2 mouse never switches to
+IntelliMouse (4-byte) packets. Windows NT only reads 3-byte packets.
+
+QEMU is free software under GPL-2.0-or-later. The corresponding source
+is the qemu source package for the installed qemu-system-x86 version,
+plus this one-byte change at each of the two mouse_type stores in
+ps2_write_mouse (values 3 and 4 changed to 0).
