@@ -12,7 +12,7 @@ from pathlib import Path
 from datetime import datetime
 
 APP_NAME    = "mattech-dos"
-APP_VERSION = "1.1.15"
+APP_VERSION = "1.1.16"
 CONFIG_DIR  = Path.home() / ".config" / "mattech-dos"
 MACHINES_FILE = CONFIG_DIR / "machines.json"
 MEDIA_DIR   = CONFIG_DIR / "media"
@@ -766,6 +766,20 @@ def qemu_shutdown(monitor_sock):
 def qemu_stop(monitor_sock):
     """Force-quit QEMU."""
     qemu_monitor_cmd(monitor_sock, "quit", timeout=2)
+
+def qemu_reset_ps2_mouse(monitor_sock):
+    """Drop QEMU back to 3-byte PS/2 packets.
+
+    NT's driver sends sample rates 200, then 100, then 80. QEMU treats that
+    as an IntelliMouse and starts sending a 4th byte. NT reads 3-byte packets,
+    loses sync, and the pointer flies around the screen. A mouse reset clears
+    that mode. 0xD4 writes the next byte to the auxiliary device.
+    """
+    qemu_monitor_cmd(monitor_sock, "o /b 0x64 0xd4", timeout=1)
+    qemu_monitor_cmd(monitor_sock, "o /b 0x60 0xff", timeout=1)
+    time.sleep(0.05)
+    qemu_monitor_cmd(monitor_sock, "o /b 0x64 0xd4", timeout=1)
+    qemu_monitor_cmd(monitor_sock, "o /b 0x60 0xf4", timeout=1)
 
 
 def create_blank_floppy(path: str, size_bytes: int, vol_label: str = ""):
@@ -2262,11 +2276,30 @@ class MainWindow(Gtk.Window):
         self._sync_power_labels()
         self._media_bar.show()
         self._rebuild_drive_buttons()
+        if self._selected.get("dos_key") in {"winnt351", "winnt4"}:
+            stop = threading.Event()
+            self._sessions[mid]["mouse_stop"] = stop
+            threading.Thread(
+                target=self._nt_mouse_keepalive, args=(mid, stop),
+                daemon=True).start()
+
+    def _nt_mouse_keepalive(self, mid, stop):
+        """Keep NT's PS/2 mouse from sticking in wheel-mouse mode."""
+        while not stop.wait(4):
+            session = self._sessions.get(mid)
+            if not session or not self._session_alive(session):
+                return
+            sock = session.get("monitor_sock")
+            if sock and os.path.exists(sock):
+                qemu_reset_ps2_mouse(sock)
 
     def _drop_session(self, mid):
         session = self._sessions.pop(mid, None)
         if not session:
             return
+        mouse_stop = session.get("mouse_stop")
+        if mouse_stop:
+            mouse_stop.set()
         overlay = session.get("overlay")
         if overlay:
             try:
